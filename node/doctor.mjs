@@ -501,7 +501,7 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.25";
+var VERSION = "0.16.27";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -1134,6 +1134,8 @@ async function runLoop(deps) {
     ticks += 1;
     const session = resolveSessionId(deps.env, deps.dataDir, deps.chain);
     deps.onTick?.(session);
+    if (deps.signal.aborted)
+      break;
     if (deps.suppressed?.(session.sessionId)) {
       await deps.sleep(SUPPRESSED_SLEEP_MS, deps.signal);
       continue;
@@ -1253,7 +1255,7 @@ import {
 import { homedir } from "node:os";
 import { dirname as dirname2, join as join4 } from "node:path";
 import { fileURLToPath } from "node:url";
-var VERSION2 = "0.4.0";
+var VERSION2 = "0.4.2";
 var CLIENT_VERSION = `gemini/${VERSION2}`;
 var PLUGIN_HEADER2 = "X-HarnessIM-Plugin";
 var SESSION_START_BUDGET_MS = 4000;

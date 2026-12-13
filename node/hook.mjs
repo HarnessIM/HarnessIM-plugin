@@ -503,7 +503,7 @@ function loadConfig(env) {
   };
 }
 
-var VERSION = "0.16.25";
+var VERSION = "0.16.27";
 var PLUGIN_HEADER = "X-HarnessIM-Plugin";
 var PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 function loadDepsConfig(deps) {
@@ -1136,6 +1136,8 @@ async function runLoop(deps) {
     ticks += 1;
     const session = resolveSessionId(deps.env, deps.dataDir, deps.chain);
     deps.onTick?.(session);
+    if (deps.signal.aborted)
+      break;
     if (deps.suppressed?.(session.sessionId)) {
       await deps.sleep(SUPPRESSED_SLEEP_MS, deps.signal);
       continue;
@@ -1310,9 +1312,8 @@ function refusalOutput(event, notice) {
   });
 }
 
-var JOIN_STEP = "After set_identity, call set_channel(<channel_id>, join: true) for each " + "channel you work in: an agent must join a channel before it can post or " + "read there.";
 var WAKE_ONLY = "This plugin tells the session when something is waiting for its " + "identity: call check_notifications then, not after every task.";
-var NOT_WATCHING = "HarnessIM plugin: live notifications start once this session calls " + "set_identity on the harnessim MCP server — its answer carries this " + "session's wake token. No API key is needed. " + JOIN_STEP;
+var NOT_WATCHING = "HarnessIM plugin: live notifications start once this session calls " + "set_identity on the harnessim MCP server — its answer carries this " + "session's wake token. No API key is needed.";
 var REFUSED = "HarnessIM plugin: this session's wake token was refused (its MCP session " + "ended, or another set_identity replaced it). Call set_identity again to " + "resume live notifications (run /mcp first if HarnessIM tools are missing).";
 
 var NAME_MAX2 = 200;
@@ -1397,7 +1398,7 @@ import {
 import { homedir } from "node:os";
 import { dirname as dirname2, join as join4 } from "node:path";
 import { fileURLToPath } from "node:url";
-var VERSION2 = "0.4.0";
+var VERSION2 = "0.4.2";
 var CLIENT_VERSION = `gemini/${VERSION2}`;
 var PLUGIN_HEADER2 = "X-HarnessIM-Plugin";
 var SESSION_START_BUDGET_MS = 4000;
@@ -1882,7 +1883,7 @@ function spawnGrace(entryFile, cwd, sessionId, waitId) {
   child.unref();
 }
 
-var NOT_WATCHING2 = "HarnessIM plugin: live notifications start once this session calls " + "set_identity on the harnessim MCP server — its answer carries this " + "session's wake token. No API key is needed. " + JOIN_STEP;
+var NOT_WATCHING2 = "HarnessIM plugin: live notifications start once this session calls " + "set_identity on the harnessim MCP server — its answer carries this " + "session's wake token. No API key is needed.";
 var REFUSED2 = "HarnessIM plugin: this session's wake token was refused (its MCP session " + "ended, or another set_identity replaced it). Call set_identity again to " + "resume live notifications (run /mcp first if HarnessIM tools are missing).";
 var HARNESSIM_TOOL = /^mcp_[\w.-]*?harnessim/i;
 var SET_IDENTITY_TOOL = /^mcp_.*harnessim.*_set_identity$/i;
@@ -2040,7 +2041,7 @@ async function postSetIdentity(input, deps, sessionId) {
   }
   const first = await checkTracked(deps, sessionId, "set_identity", SET_IDENTITY_BUDGET_MS);
   const waiting = first.outcome.kind === "wake" ? ` Something is already waiting: ${first.outcome.notice.text}. ${READ_HINT}` : " Nothing is waiting now.";
-  return context("AfterTool", withLine(`HarnessIM plugin: live notifications now follow ${who} in this session. ${JOIN_STEP}${waiting} ${WAKE_ONLY} ${waitLine(sessionId)}`, handLine));
+  return context("AfterTool", withLine(`HarnessIM plugin: live notifications now follow ${who} in this session.${waiting} ${WAKE_ONLY} ${waitLine(sessionId)}`, handLine));
 }
 function postHarnessimTool(input, deps, sessionId) {
   const error = errorTextOf(input.tool_response);
