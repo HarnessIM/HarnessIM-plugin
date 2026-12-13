@@ -1,4 +1,4 @@
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync3 } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { homedir as homedir2 } from "node:os";
@@ -901,6 +901,58 @@ function claimToolsUpdate(dataDir, sessionId, line, now = new Date) {
   }
 }
 
+var ACTIVE_GAP_MS = 1000;
+var FIRST_STEP_AFTER_MS = 10 * 60000;
+var FIRST_STEP_GAP_MS = 15000;
+var SECOND_STEP_AFTER_MS = 30 * 60000;
+var IDLE_GAP_CAP_MS = 60000;
+var IDLE_SLICE_MS = 2000;
+var NOTE_TURN_MIN_MS = 5000;
+function idleGapMs(idleForMs) {
+  if (!(idleForMs >= FIRST_STEP_AFTER_MS))
+    return ACTIVE_GAP_MS;
+  if (idleForMs < SECOND_STEP_AFTER_MS)
+    return FIRST_STEP_GAP_MS;
+  return IDLE_GAP_CAP_MS;
+}
+async function sleepIdleGap(o) {
+  let slept = 0;
+  while (!o.signal.aborted) {
+    const last = Math.max(o.floorAt(), o.lastTurnAt() ?? 0);
+    const left = idleGapMs(o.now() - last) - slept;
+    if (left <= 0)
+      return;
+    const step = Math.min(left, IDLE_SLICE_MS);
+    await o.sleep(step, o.signal);
+    slept += step;
+  }
+}
+function readLastTurnAt(dataDir, sessionId) {
+  try {
+    const at = loadState(dataDir, sessionId).lastTurnAt;
+    if (at === undefined)
+      return;
+    const ms = Date.parse(at);
+    return Number.isFinite(ms) ? ms : undefined;
+  } catch {
+    return;
+  }
+}
+function noteTurn(dataDir, sessionId, now = Date.now()) {
+  try {
+    const state = loadState(dataDir, sessionId);
+    if (state.wake === undefined)
+      return;
+    const last = readLastTurnAt(dataDir, sessionId);
+    if (last !== undefined && now - last < NOTE_TURN_MIN_MS && now >= last) {
+      return;
+    }
+    updateState(dataDir, sessionId, (s) => {
+      s.lastTurnAt = new Date(now).toISOString();
+    });
+  } catch {}
+}
+
 var SHIM_NAMES = new Set(["cmd.exe", "conhost.exe", "sh.exe", "bash.exe"]);
 
 var AUTH_CODES = new Set([
@@ -926,8 +978,7 @@ var REFUSED = "HarnessIM plugin: this session's wake token was refused (its MCP 
 
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-var VERSION2 = "0.3.1";
-var PROMPT = "HarnessIM has news. Call check_notifications.";
+var VERSION2 = "0.3.2";
 var CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 function dataDirectory(env = process.env) {
   return env.PLUGIN_DATA || join3(homedir(), ".harnessim", "antigravity");
@@ -953,9 +1004,13 @@ function agyDeps(deps) {
 function hasAgentEnv(env) {
   return Boolean(env.ANTIGRAVITY_LS_ADDRESS && env.ANTIGRAVITY_CSRF_TOKEN);
 }
-function sendCommand(env, id) {
+var SEND_TEXT_MAX = 500;
+function sendCommand(env, id, text) {
+  const line = oneLine(text, SEND_TEXT_MAX);
+  if (line.startsWith("-"))
+    throw new Error("unsafe_text");
   const bin = env.HARNESSIM_AGENTAPI_BIN || env.ANTIGRAVITY_AGENTAPI_EXE || "agentapi";
-  return { bin, args: ["send-message", "--as-user", id, PROMPT] };
+  return { bin, args: ["send-message", "--as-user", id, line] };
 }
 
 function text(value) {
@@ -1440,6 +1495,7 @@ async function preInvocation(input, original, lines = []) {
   try {
     const deps = agyDeps(original);
     const now = deps.now?.() ?? Date.now();
+    noteTurn(deps.dataDir, id, now);
     const hasToken = Boolean(loadState(deps.dataDir, id).wake?.token);
     if (!hasToken && !hasOwed(readRuntime(deps.dataDir, id)))
       return "{}";
@@ -1491,17 +1547,111 @@ function hook(entry, input, deps, ports) {
   return "{}";
 }
 
+import {
+  chmodSync as chmodSync2,
+  closeSync as closeSync2,
+  fstatSync,
+  fchmodSync,
+  mkdirSync as mkdirSync2,
+  openSync as openSync2,
+  readFileSync as readFileSync2,
+  readSync as readSync2,
+  writeFileSync as writeFileSync2,
+  writeSync
+} from "node:fs";
+import { join as join7 } from "node:path";
+var LOG_FILE = "waiting.log";
+var LOG_MAX_BYTES = 256 * 1024;
+var TOOL_TEXT = /^[A-Za-z0-9_.:-]{1,64}$/;
+var TRANSCRIPT_HEAD_BYTES = 16 * 1024;
+var traces = new WeakMap;
+var safeTool = (tool) => typeof tool === "string" && TOOL_TEXT.test(tool) ? tool : undefined;
+function appendWaitingLog(dataDir, line) {
+  try {
+    mkdirSync2(dataDir, { recursive: true, mode: 448 });
+    const path = join7(dataDir, LOG_FILE);
+    const fd = openSync2(path, "a", 384);
+    try {
+      fchmodSync(fd, 384);
+      if (fstatSync(fd).size >= LOG_MAX_BYTES)
+        rotate(path);
+      writeSync(fd, `${JSON.stringify(line)}
+`);
+    } finally {
+      closeSync2(fd);
+    }
+  } catch {}
+}
+function rotate(path) {
+  const text = readFileSync2(path, "utf8");
+  const tail = text.slice(Math.floor(text.length / 2));
+  const cut = tail.indexOf(`
+`);
+  writeFileSync2(path, cut === -1 ? "" : tail.slice(cut + 1), { mode: 384 });
+  chmodSync2(path, 384);
+}
+
+var EVENTS = {
+  "session-start": "SessionStart",
+  "pre-invocation": "PreInvocation",
+  "post-tool": "PostToolUse"
+};
+function logLine(dataDir, now, fields) {
+  try {
+    appendWaitingLog(dataDir, {
+      at: new Date(now).toISOString(),
+      event: fields.event,
+      session: fields.session,
+      ...fields.tool === undefined ? {} : { tool: fields.tool },
+      from_subagent: false,
+      had_permission_request: false,
+      bound: fields.bound,
+      status: fields.status,
+      decision: "none",
+      plugin_version: VERSION2
+    });
+  } catch {}
+}
+function toolOf(input) {
+  return safeTool(input.toolName === "call_mcp_tool" ? input.toolArgs.ToolName : input.toolName);
+}
+function logHookRun(dataDir, entry, input, output, now = Date.now()) {
+  try {
+    const event = EVENTS[entry];
+    if (event === undefined || input === undefined)
+      return;
+    const tool = entry === "post-tool" ? toolOf(input) : undefined;
+    logLine(dataDir, now, {
+      event,
+      session: input.conversationId,
+      bound: Boolean(loadState(dataDir, input.conversationId).wake?.token),
+      status: output === "{}" ? "empty" : "said",
+      ...tool === undefined ? {} : { tool }
+    });
+  } catch {}
+}
+
 var FUSE_MS = 6500;
+var finished = false;
 function finish(text) {
+  if (finished)
+    return;
+  finished = true;
   process.stdout.write(`${text}
-`, () => process.exit(0));
-  return;
+`, () => {
+    try {
+      logHookRun(dataDirectory(), process.argv[2] ?? "", seen, text);
+    } catch {}
+    process.exit(0);
+  });
 }
 var taken = [];
+var seen;
 var fuse = setTimeout(() => finish(partialOutput(taken)), FUSE_MS);
 var out = "{}";
 try {
-  const input = parseHookInput(readFileSync2(0, "utf8"));
+  const input = parseHookInput(readFileSync3(0, "utf8"));
+  seen = input;
   const dataDir = dataDirectory();
   const cwd = input?.cwd || process.cwd();
   const ports = {
